@@ -68,13 +68,13 @@ typedef struct {
     zb_uint8_t app_version;
     zb_uint8_t stack_version;
     zb_uint8_t hw_version;
-    zb_char_t mf_name;
-    zb_char_t model_id;
-    zb_char_t date_code;
+    zb_char_t mf_name[32];
+    zb_char_t model_id[32];
+    zb_char_t date_code[32];
     zb_uint8_t power_source;
-    zb_uint8_t location_id;
+    zb_uint8_t location_id[17];
     zb_uint8_t ph_env;
-    zb_char_t sw_build_id;
+    zb_char_t sw_build_id[17];
 } basic_attr_t;
 
 typedef struct {
@@ -149,7 +149,6 @@ zb_zcl_cluster_desc_t ep3_clusters[] = {
     ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_IDENTIFY, ZB_ZCL_ARRAY_SIZE(identify_attr_list, zb_zcl_attr_t), identify_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
     ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_BINARY_INPUT, ZB_ZCL_ARRAY_SIZE(bi_attr_list, zb_zcl_attr_t), bi_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
 };
-
 /* Официальные дескрипторы эндпоинтов ZBOSS */
 ZB_ZCL_DECLARE_SIMPLE_DESC(simple_desc_ep1, EP_FULL_OPEN, ZB_AF_HA_PROFILE_ID,
                            ZB_HA_ON_OFF_OUTPUT_DEVICE_ID, 1, 4, 0,
@@ -252,3 +251,152 @@ static void btn_isr(const struct device *dev, struct gpio_callback *cb, uint32_t
     if (gpio_pin_get_dt(&btn_spec) == 1) {
         k_work_reschedule(&reset_work, K_SECONDS(5));
     } else {
+        k_work_cancel_delayable(&reset_work);
+    }
+}
+
+/* Обработчик входящих ZCL-команд */
+static void zcl_device_cb(zb_bufid_t bufid)
+{
+    zb_zcl_device_callback_param_t *p_device_cb_param = ZB_BUF_GET_PARAM(bufid, zb_zcl_device_callback_param_t);
+
+    if (p_device_cb_param->device_cb_id == ZB_ZCL_SET_ATTR_VALUE_CB_ID) {
+        zb_uint16_t cluster_id = p_device_cb_param->cb_param.set_attr_value_param.cluster_id;
+        zb_uint8_t ep = p_device_cb_param->endpoint;
+
+        if (cluster_id == ZB_ZCL_CLUSTER_ID_ON_OFF) {
+            zb_uint8_t value = p_device_cb_param->cb_param.set_attr_value_param.values.data8;
+            if (value == ZB_TRUE) {
+                if (ep == EP_FULL_OPEN) {
+                    gpio_pin_set_dt(&relay1_spec, 1);
+                    k_work_reschedule(&relay1_off_work, K_MSEC(500));
+                } else if (ep == EP_WICKET) {
+                    gpio_pin_set_dt(&relay2_spec, 1);
+                    k_work_reschedule(&relay2_off_work, K_MSEC(500));
+                }
+            }
+        } else if (cluster_id == ZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT && ep == EP_FULL_OPEN) {
+            zb_float_t new_pwr = p_device_cb_param->cb_param.set_attr_value_param.values.data_float;
+            apply_tx_power((int8_t)new_pwr);
+        }
+    }
+    p_device_cb_param->status = RET_OK;
+}
+
+/* Обработчик событий стека Zigbee */
+void zboss_signal_handler(zb_bufid_t bufid)
+{
+    zb_zdo_app_signal_hdr_t *p_sg_p = NULL;
+    zb_zdo_app_signal_type_t sig = zb_get_app_signal(bufid, &p_sg_p);
+    zb_ret_t status = ZB_GET_APP_SIGNAL_STATUS(bufid);
+
+    switch (sig) {
+    case ZB_BDB_SIGNAL_DEVICE_FIRST_START:
+    case ZB_BDB_SIGNAL_DEVICE_REBOOT:
+        if (status == RET_OK) {
+            nrf_802154_tx_power_set(current_tx_power);
+            is_joined = false;
+            k_work_reschedule(&led_blink_work, K_NO_WAIT);
+            bdb_start_top_level_commissioning(ZB_BDB_NETWORK_STEERING);
+        }
+        break;
+
+    case ZB_BDB_SIGNAL_STEERING:
+        if (status == RET_OK) {
+            nrf_802154_tx_power_set(current_tx_power);
+            is_joined = true;
+            k_work_cancel_delayable(&led_blink_work);
+            gpio_pin_set_dt(&led_spec, 1);
+            k_work_reschedule(&reed_work, K_SECONDS(3));
+        } else {
+            is_joined = false;
+            k_work_reschedule(&led_blink_work, K_NO_WAIT);
+            ZB_SCHEDULE_APP_ALARM((zb_callback_t)bdb_start_top_level_commissioning,
+                                  ZB_BDB_NETWORK_STEERING,
+                                  ZB_TIME_ONE_SECOND);
+        }
+        break;
+
+    case ZB_ZDO_SIGNAL_LEAVE:
+        if (status == RET_OK) {
+            is_joined = false;
+            k_work_reschedule(&led_blink_work, K_NO_WAIT);
+            bdb_start_top_level_commissioning(ZB_BDB_NETWORK_STEERING);
+        }
+        break;
+
+    default:
+        ZB_ERROR_CHECK(zigbee_default_signal_handler(bufid));
+        break;
+    }
+
+    if (bufid) {
+        zb_buf_free(bufid);
+    }
+}
+
+static void init_clusters_attr(void)
+{
+    memset(&dev_basic_attr, 0, sizeof(dev_basic_attr));
+    memset(&dev_identify_attr, 0, sizeof(dev_identify_attr));
+    memset(&relay1_on_off_attr, 0, sizeof(relay1_on_off_attr));
+    memset(&relay2_on_off_attr, 0, sizeof(relay2_on_off_attr));
+    memset(&reed_bi_attr, 0, sizeof(reed_bi_attr));
+    memset(&tx_power_ao_attr, 0, sizeof(tx_power_ao_attr));
+
+    dev_basic_attr.zcl_version = ZB_ZCL_VERSION;
+    dev_basic_attr.app_version = INIT_BASIC_APP_VERSION;
+    dev_basic_attr.stack_version = INIT_BASIC_STACK_VERSION;
+    dev_basic_attr.hw_version = INIT_BASIC_HW_VERSION;
+    ZB_ZCL_SET_STRING_VAL(dev_basic_attr.mf_name, INIT_BASIC_MANUF_NAME, ZB_ZCL_STRING_CONST_SIZE(INIT_BASIC_MANUF_NAME));
+    ZB_ZCL_SET_STRING_VAL(dev_basic_attr.model_id, INIT_BASIC_MODEL_ID, ZB_ZCL_STRING_CONST_SIZE(INIT_BASIC_MODEL_ID));
+    ZB_ZCL_SET_STRING_VAL(dev_basic_attr.date_code, INIT_BASIC_DATE_CODE, ZB_ZCL_STRING_CONST_SIZE(INIT_BASIC_DATE_CODE));
+    dev_basic_attr.power_source = INIT_BASIC_POWER_SOURCE;
+
+    relay1_on_off_attr.on_off = ZB_FALSE;
+    relay2_on_off_attr.on_off = ZB_FALSE;
+
+    reed_bi_attr.out_of_service = ZB_FALSE;
+    reed_bi_attr.present_value = ZB_FALSE;
+    reed_bi_attr.status_flags = 0;
+
+    tx_power_ao_attr.out_of_service = ZB_FALSE;
+    tx_power_ao_attr.present_value = (zb_float_t)current_tx_power;
+    tx_power_ao_attr.status_flags = 0;
+}
+
+int main(void)
+{
+    /* Загрузка сохранённой мощности передатчика из NVS */
+    settings_subsys_init();
+    settings_load();
+
+    /* Инициализация LED и реле */
+    gpio_pin_configure_dt(&led_spec, GPIO_OUTPUT_INACTIVE);
+    gpio_pin_configure_dt(&relay1_spec, GPIO_OUTPUT_INACTIVE);
+    gpio_pin_configure_dt(&relay2_spec, GPIO_OUTPUT_INACTIVE);
+
+    /* Инициализация кнопки и геркона */
+    gpio_pin_configure_dt(&btn_spec, GPIO_INPUT);
+    gpio_pin_interrupt_configure_dt(&btn_spec, GPIO_INT_EDGE_BOTH);
+    gpio_init_callback(&btn_cb_data, btn_isr, BIT(btn_spec.pin));
+    gpio_add_callback(btn_spec.port, &btn_cb_data);
+
+    gpio_pin_configure_dt(&reed_spec, GPIO_INPUT);
+    gpio_pin_interrupt_configure_dt(&reed_spec, GPIO_INT_EDGE_BOTH);
+    gpio_init_callback(&reed_cb_data, reed_isr, BIT(reed_spec.pin));
+    gpio_add_callback(reed_spec.port, &reed_cb_data);
+
+    /* Запускаем мигание до подключения к сети */
+    k_work_reschedule(&led_blink_work, K_NO_WAIT);
+
+    /* Инициализация Zigbee */
+    init_clusters_attr();
+    ZB_ZCL_REGISTER_DEVICE_CB(zcl_device_cb);
+    ZB_AF_REGISTER_DEVICE_CTX(&gate_ctx);
+
+    zigbee_erase_persistent_storage(ZB_FALSE);
+    zigbee_enable();
+
+    return 0;
+}
