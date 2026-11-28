@@ -54,8 +54,8 @@ static void apply_tx_power(int8_t pwr)
 {
     if (pwr > 8) {
         pwr = 8;
-    } else if (pwr < -20) {
-        pwr = -20;
+    } else if (pwr < -8) {
+        pwr = -8;
     }
     current_tx_power = pwr;
     nrf_802154_tx_power_set(current_tx_power);
@@ -92,18 +92,16 @@ typedef struct {
 } binary_input_attr_t;
 
 typedef struct {
-    zb_bool_t out_of_service;
-    float present_value;
-    zb_uint8_t status_flags;
-} analog_output_attr_t;
+    zb_uint8_t current_level;
+    zb_uint16_t remaining_time;
+} level_control_attr_t;
 
 static basic_attr_t dev_basic_attr;
 static identify_attr_t dev_identify_attr;
 static on_off_attr_t relay1_on_off_attr;
 static on_off_attr_t relay2_on_off_attr;
 static binary_input_attr_t reed_bi_attr;
-static analog_output_attr_t tx_power_ao_attr;
-
+static level_control_attr_t tx_power_lvl_attr;
 
 /* Декларация кластеров ZCL */
 ZB_ZCL_DECLARE_BASIC_ATTRIB_LIST_EXT(basic_attr_list,
@@ -128,19 +126,17 @@ ZB_ZCL_DECLARE_BINARY_INPUT_ATTRIB_LIST(bi_attr_list,
     &reed_bi_attr.present_value,
     &reed_bi_attr.status_flags);
 
-ZB_ZCL_DECLARE_ANALOG_OUTPUT_ATTRIB_LIST(ao_attr_list,
-    &tx_power_ao_attr.out_of_service,
-    &tx_power_ao_attr.present_value,
-    &tx_power_ao_attr.status_flags);
+ZB_ZCL_DECLARE_LEVEL_CONTROL_ATTRIB_LIST(lvl_attr_list,
+    &tx_power_lvl_attr.current_level,
+    &tx_power_lvl_attr.remaining_time);
 
-/* Списки кластеров по эндпоинтам (EP1 дополнен Analog Output для TX Power) */
+/* Списки кластеров по эндпоинтам (EP1 дополнен Level Control для регулировки TX Power) */
 zb_zcl_cluster_desc_t ep1_clusters[] = {
     ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_BASIC, ZB_ZCL_ARRAY_SIZE(basic_attr_list, zb_zcl_attr_t), basic_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
     ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_IDENTIFY, ZB_ZCL_ARRAY_SIZE(identify_attr_list, zb_zcl_attr_t), identify_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
     ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_ON_OFF, ZB_ZCL_ARRAY_SIZE(on_off_attr_list_1, zb_zcl_attr_t), on_off_attr_list_1, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
-    ZB_ZCL_CLUSTER_DESC_COMMON(ZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT, ZB_ZCL_ARRAY_SIZE(ao_attr_list, zb_zcl_attr_t), ao_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID, NULL),
+    ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_LEVEL_CONTROL, ZB_ZCL_ARRAY_SIZE(lvl_attr_list, zb_zcl_attr_t), lvl_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
 };
-
 
 zb_zcl_cluster_desc_t ep2_clusters[] = {
     ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_IDENTIFY, ZB_ZCL_ARRAY_SIZE(identify_attr_list, zb_zcl_attr_t), identify_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
@@ -151,7 +147,7 @@ zb_zcl_cluster_desc_t ep3_clusters[] = {
     ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_IDENTIFY, ZB_ZCL_ARRAY_SIZE(identify_attr_list, zb_zcl_attr_t), identify_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
     ZB_ZCL_CLUSTER_DESC(ZB_ZCL_CLUSTER_ID_BINARY_INPUT, ZB_ZCL_ARRAY_SIZE(bi_attr_list, zb_zcl_attr_t), bi_attr_list, ZB_ZCL_CLUSTER_SERVER_ROLE, ZB_ZCL_MANUF_CODE_INVALID),
 };
-/* Дескрипторы эндпоинтов (проверенный формат из рабочего проекта v1) */
+/* Дескрипторы эндпоинтов */
 typedef ZB_PACKED_PRE struct {
     zb_uint8_t endpoint;
     zb_uint16_t app_profile_id;
@@ -176,7 +172,7 @@ typedef ZB_PACKED_PRE struct {
 
 static gate_simple_desc_4_t simple_desc_ep1 = {
     EP_FULL_OPEN, ZB_AF_HA_PROFILE_ID, ZB_HA_ON_OFF_OUTPUT_DEVICE_ID, 1, 0, 4, 0,
-    { ZB_ZCL_CLUSTER_ID_BASIC, ZB_ZCL_CLUSTER_ID_IDENTIFY, ZB_ZCL_CLUSTER_ID_ON_OFF, ZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT }
+    { ZB_ZCL_CLUSTER_ID_BASIC, ZB_ZCL_CLUSTER_ID_IDENTIFY, ZB_ZCL_CLUSTER_ID_ON_OFF, ZB_ZCL_CLUSTER_ID_LEVEL_CONTROL }
 };
 
 static gate_simple_desc_2_t simple_desc_ep2 = {
@@ -188,7 +184,6 @@ static gate_simple_desc_2_t simple_desc_ep3 = {
     EP_REED_SWITCH, ZB_AF_HA_PROFILE_ID, ZB_HA_SIMPLE_SENSOR_DEVICE_ID, 1, 0, 2, 0,
     { ZB_ZCL_CLUSTER_ID_IDENTIFY, ZB_ZCL_CLUSTER_ID_BINARY_INPUT }
 };
-
 
 ZB_AF_DECLARE_ENDPOINT_DESC(ep1_desc, EP_FULL_OPEN, ZB_AF_HA_PROFILE_ID, 0, NULL,
     ZB_ZCL_ARRAY_SIZE(ep1_clusters, zb_zcl_cluster_desc_t), ep1_clusters,
@@ -298,9 +293,11 @@ static void zcl_device_cb(zb_bufid_t bufid)
                     k_work_reschedule(&relay2_off_work, K_MSEC(500));
                 }
             }
-        } else if (cluster_id == ZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT && ep == EP_FULL_OPEN) {
-            float new_pwr = *(float *)&p_device_cb_param->cb_param.set_attr_value_param.values.data32;
-            apply_tx_power((int8_t)new_pwr);
+        } else if (cluster_id == ZB_ZCL_CLUSTER_ID_LEVEL_CONTROL && ep == EP_FULL_OPEN) {
+            zb_uint8_t lvl = p_device_cb_param->cb_param.set_attr_value_param.values.data8;
+            /* Переводим уровень 0..254 в мощность -8..+8 dBm */
+            int8_t new_pwr = (int8_t)((lvl * 16) / 254) - 8;
+            apply_tx_power(new_pwr);
         }
     }
     p_device_cb_param->status = RET_OK;
@@ -365,7 +362,7 @@ static void init_clusters_attr(void)
     memset(&relay1_on_off_attr, 0, sizeof(relay1_on_off_attr));
     memset(&relay2_on_off_attr, 0, sizeof(relay2_on_off_attr));
     memset(&reed_bi_attr, 0, sizeof(reed_bi_attr));
-    memset(&tx_power_ao_attr, 0, sizeof(tx_power_ao_attr));
+    memset(&tx_power_lvl_attr, 0, sizeof(tx_power_lvl_attr));
 
     dev_basic_attr.zcl_version = ZB_ZCL_VERSION;
     dev_basic_attr.app_version = INIT_BASIC_APP_VERSION;
@@ -383,9 +380,8 @@ static void init_clusters_attr(void)
     reed_bi_attr.present_value = ZB_FALSE;
     reed_bi_attr.status_flags = 0;
 
-    tx_power_ao_attr.out_of_service = ZB_FALSE;
-    tx_power_ao_attr.present_value = (float)current_tx_power;
-    tx_power_ao_attr.status_flags = 0;
+    tx_power_lvl_attr.current_level = (uint8_t)(((current_tx_power + 8) * 254) / 16);
+    tx_power_lvl_attr.remaining_time = 0;
 }
 
 int main(void)
@@ -417,9 +413,7 @@ int main(void)
     init_clusters_attr();
     ZB_ZCL_REGISTER_DEVICE_CB(zcl_device_cb);
     ZB_AF_REGISTER_DEVICE_CTX(&gate_ctx);
-
     zigbee_erase_persistent_storage(ZB_FALSE);
     zigbee_enable();
-
-    return 0;
+return 0;
 }
