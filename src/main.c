@@ -93,7 +93,7 @@ typedef struct {
 
 typedef struct {
     zb_bool_t out_of_service;
-    zb_float_t present_value;
+    zb_single_t present_value;
     zb_uint8_t status_flags;
 } analog_output_attr_t;
 
@@ -103,6 +103,7 @@ static on_off_attr_t relay1_on_off_attr;
 static on_off_attr_t relay2_on_off_attr;
 static binary_input_attr_t reed_bi_attr;
 static analog_output_attr_t tx_power_ao_attr;
+
 
 /* Декларация кластеров ZCL */
 ZB_ZCL_DECLARE_BASIC_ATTRIB_LIST_EXT(basic_attr_list,
@@ -276,7 +277,7 @@ static void zcl_device_cb(zb_bufid_t bufid)
                 }
             }
         } else if (cluster_id == ZB_ZCL_CLUSTER_ID_ANALOG_OUTPUT && ep == EP_FULL_OPEN) {
-            zb_float_t new_pwr = p_device_cb_param->cb_param.set_attr_value_param.values.data_float;
+            zb_single_t new_pwr = p_device_cb_param->cb_param.set_attr_value_param.values.data_float;
             apply_tx_power((int8_t)new_pwr);
         }
     }
@@ -361,7 +362,7 @@ static void init_clusters_attr(void)
     reed_bi_attr.status_flags = 0;
 
     tx_power_ao_attr.out_of_service = ZB_FALSE;
-    tx_power_ao_attr.present_value = (zb_float_t)current_tx_power;
+    tx_power_ao_attr.present_value = (zb_single_t)current_tx_power;
     tx_power_ao_attr.status_flags = 0;
 }
 
